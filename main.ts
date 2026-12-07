@@ -1,55 +1,76 @@
-// Entry program for the make.fun news-image-20261206 bounty.
+// news-image-20261206 — final full-day edition.
 //
-// The broadsheet picture itself lives in this repository as entry.png.
-// This program only carries that picture to the output folder, after
-// checking it against the contest limits, so every run produces the
-// exact same bytes.
+// The finished broadsheet is stored in this repo as entry.png. All this
+// program does is hand that file to the grading sandbox, unchanged, at
+// the place the contest expects it — $MAKEFUN_OUTPUT_DIR/entry.png, or
+// /output/entry.png when the variable is absent — after proving the file
+// still satisfies the contest's own limits. Nothing is drawn here and
+// nothing is random, so two runs always produce the same bytes.
 //
-// Run with:  node main.ts
-// The picture lands at $MAKEFUN_OUTPUT_DIR/entry.png, or at
-// /output/entry.png when that variable is not set.
+//   node main.ts
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAX_BYTES = 1048576;
-const MAX_SIDE = 1024;
+// Contest limits, from the bounty rules: at most one mebibyte, and no
+// side longer than 1024 pixels.
+const BYTE_LIMIT = 1024 * 1024;
+const SIDE_LIMIT = 1024;
 
-const repoDir = dirname(fileURLToPath(import.meta.url));
-const source = join(repoDir, "entry.png");
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const target = join(outDir, "entry.png");
+// A PNG starts with these eight bytes; anything else is not a PNG.
+const PNG_SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
 
-const bytes = readFileSync(source);
+const here = dirname(fileURLToPath(import.meta.url));
+const picture = readFileSync(join(here, "entry.png"));
 
-if (bytes.length > MAX_BYTES) {
-  throw new Error(`entry.png is ${bytes.length} bytes, over the ${MAX_BYTES} limit`);
+function fail(message) {
+  throw new Error(`entry.png rejected: ${message}`);
 }
 
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) {
-  throw new Error("entry.png does not start with the PNG magic bytes");
+// The shortest possible valid PNG is the 8-byte signature, a 25-byte
+// IHDR chunk and a 12-byte IEND chunk. Anything shorter is truncated,
+// and reading its header offsets would fail with a confusing error.
+if (picture.length < 45) {
+  fail(`file is only ${picture.length} bytes, too short to be a whole PNG`);
 }
 
-// The IHDR chunk follows the magic: 4 bytes length, 4 bytes "IHDR",
-// then width and height as big-endian 32-bit numbers.
-const width = bytes.readUInt32BE(16);
-const height = bytes.readUInt32BE(20);
-if (width > MAX_SIDE || height > MAX_SIDE) {
-  throw new Error(`entry.png is ${width}x${height}, over the ${MAX_SIDE}x${MAX_SIDE} limit`);
+if (picture.length > BYTE_LIMIT) {
+  fail(`file is ${picture.length} bytes, over the ${BYTE_LIMIT} limit`);
 }
 
-// The file must end with the IEND chunk, so the picture is whole:
-// the last 12 bytes are its length (0), the letters IEND, and its CRC.
-const tail = bytes.subarray(bytes.length - 12);
+if (!picture.subarray(0, 8).equals(PNG_SIGNATURE)) {
+  fail("file does not start with the PNG signature");
+}
+
+// The first chunk of a PNG is IHDR: 4 bytes of length, the letters
+// "IHDR", then 13 bytes of header data, starting with the width and
+// height as big-endian 32-bit numbers at offsets 16 and 20.
+const firstChunkLength = picture.readUInt32BE(8);
+const firstChunkType = picture.subarray(12, 16).toString("ascii");
+if (firstChunkType !== "IHDR" || firstChunkLength !== 13) {
+  fail(`first chunk is ${firstChunkType} (${firstChunkLength} bytes), not a 13-byte IHDR`);
+}
+const width = picture.readUInt32BE(16);
+const height = picture.readUInt32BE(20);
+if (width > SIDE_LIMIT || height > SIDE_LIMIT) {
+  fail(`picture is ${width}x${height}, over the ${SIDE_LIMIT}x${SIDE_LIMIT} limit`);
+}
+
+// A well-formed PNG ends with the IEND chunk: a zero length, the
+// letters IEND, and a CRC — twelve bytes in all.
+const tail = picture.subarray(picture.length - 12);
 if (tail.readUInt32BE(0) !== 0 || tail.subarray(4, 8).toString("ascii") !== "IEND") {
-  throw new Error("entry.png does not end with a proper IEND chunk");
+  fail("file does not end with a proper IEND chunk");
 }
 
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 mkdirSync(outDir, { recursive: true });
-writeFileSync(target, bytes);
+const destination = join(outDir, "entry.png");
+writeFileSync(destination, picture);
 
-const digest = createHash("sha256").update(bytes).digest("hex");
-console.log(`wrote ${target}: ${bytes.length} bytes, ${width}x${height}, sha256 ${digest}`);
+const sha = createHash("sha256").update(picture).digest("hex");
+console.log(`wrote ${destination}: ${picture.length} bytes, ${width}x${height}, sha256 ${sha}`);
